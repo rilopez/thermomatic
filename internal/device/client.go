@@ -2,6 +2,7 @@ package device
 
 import (
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"sync"
@@ -43,8 +44,8 @@ func (c *Client) logout() error {
 func (c *Client) receiveLoginMessage() error {
 	log.Println("DEBUG: receiveLoginMessage start")
 	var loginMsg [15]byte
-	n, err := c.conn.Read(loginMsg[:])
-	if err != nil || n < 15 {
+	n, err := c.readFull(loginMsg[:])
+	if err != nil {
 		return fmt.Errorf("ERR trying to read IMEI, bytes read: %d, err: %v", n, err)
 	}
 
@@ -113,19 +114,35 @@ func (c *Client) nextReading(payload []byte) error {
 		return err
 
 	}
-	n, err := c.conn.Read(payload[:])
+	n, err := c.readFull(payload[:])
 	if err != nil {
-		return err
-	}
-	//TODO is possible to read less bytes , we should use manual buffer or an buf reader
-	// but we have an open review discution about usage of custom reading loop, or do not follow
-	// requirements constraints/hints see https://github.com/rilopez/thermomatic/pull/18#discussion_r466581202
-	if n != 40 {
-		err := fmt.Errorf("WARN read only %d bytes, expected 40 for reading payloads", n)
-		return err
+		return fmt.Errorf("read %d of %d bytes for reading payload: %w", n, len(payload), err)
 	}
 
 	return nil
+}
+
+// readFull reads exactly len(b) bytes from the connection into b.
+// A single conn.Read may return fewer bytes than requested when a message
+// arrives split across several TCP segments, so keep reading until b is
+// full. It returns the number of bytes read and an error if fewer than
+// len(b) bytes were read (io.ErrUnexpectedEOF if the connection was closed
+// in the middle of a message).
+// It loops over conn.Read directly instead of using io.ReadFull, see the
+// io.Reader hint in the README.
+func (c *Client) readFull(b []byte) (n int, err error) {
+	for n < len(b) && err == nil {
+		var nn int
+		nn, err = c.conn.Read(b[n:])
+		n += nn
+	}
+	if n == len(b) {
+		return n, nil
+	}
+	if n > 0 && err == io.EOF {
+		err = io.ErrUnexpectedEOF
+	}
+	return n, err
 }
 
 func (c *Client) Read(wg *sync.WaitGroup) {
